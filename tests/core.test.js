@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {balance,summary,forecast,monthEnd} from '../src/core.js'
-import {geminiFailure,validateDrafts} from '../api/assistant.js'
+import {geminiFailure,modelDiagnostic,validateDrafts} from '../api/assistant.js'
 test('transfer only charges fee, expense month differs from lifetime balance',()=>{
  const w=[{id:'a',opening_balance:1000},{id:'b',opening_balance:0}]
  const tx=[{wallet_id:'a',destination_id:'b',kind:'transfer',amount:200,fee:10,occurred_on:'2026-12-31'},{wallet_id:'b',kind:'expense',amount:50,fee:0,occurred_on:'2027-01-01'}]
@@ -36,4 +36,43 @@ test('Gemini failure responses do not expose upstream messages',()=>{
  assert.equal(failure.code,'GEMINI_KEY_BLOCKED')
  assert.equal(failure.error.includes('private-detail'),false)
  assert.equal(failure.error.includes('secret API key'),false)
+})
+test('model diagnostics list compatible text models when the configured model is missing',async()=>{
+ const diagnostic=await modelDiagnostic('test-key','gemini-missing',async(url,options)=>{
+  assert.equal(new URL(url).origin,'https://generativelanguage.googleapis.com')
+  assert.equal(options.headers['x-goog-api-key'],'test-key')
+  return {ok:true,json:async()=>({models:[
+   {name:'models/gemini-pro',supportedGenerationMethods:['generateContent']},
+   {name:'models/gemini-flash',supportedGenerationMethods:['generateContent']},
+   {name:'models/gemini-image',supportedGenerationMethods:['generateContent']}
+  ]})}
+ })
+ assert.match(diagnostic,/\[SAKU_AI_DIAG_V2\]/)
+ assert.match(diagnostic,/gemini-flash, gemini-pro/)
+ assert.doesNotMatch(diagnostic,/gemini-image/)
+})
+test('model diagnostics report when a listed model still fails generation',async()=>{
+ const diagnostic=await modelDiagnostic('test-key','gemini-current',async()=>({ok:true,json:async()=>({models:[
+  {name:'models/gemini-current',supportedGenerationMethods:['generateContent']},
+  {name:'models/gemini-flash',supportedGenerationMethods:['generateContent']}
+ ]})}))
+ assert.match(diagnostic,/tercantum di ListModels tetapi generateContent mengembalikan 404/)
+ assert.match(diagnostic,/gemini-flash/)
+})
+test('model diagnostics page through ListModels results',async()=>{
+ const requested=[]
+ const diagnostic=await modelDiagnostic('test-key','gemini-missing',async(url)=>{
+  const parsed=new URL(url)
+  requested.push(parsed.searchParams.get('pageToken'))
+  return {ok:true,json:async()=>requested.length===1
+   ?{models:[],nextPageToken:'next-page'}
+   :{models:[{name:'models/gemini-flash',supportedGenerationMethods:['generateContent']}]}}
+ })
+ assert.deepEqual(requested,[null, 'next-page'])
+ assert.match(diagnostic,/gemini-flash/)
+})
+test('model diagnostics handle ListModels failures without exposing upstream details',async()=>{
+ const diagnostic=await modelDiagnostic('test-key','gemini-missing',async()=>({ok:false,status:403,json:async()=>({error:{message:'private key detail'}})}))
+ assert.match(diagnostic,/daftar model juga gagal diambil \(HTTP 403\)/i)
+ assert.doesNotMatch(diagnostic,/private key detail/)
 })

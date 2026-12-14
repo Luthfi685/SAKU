@@ -39,6 +39,29 @@ export function geminiFailure(status,payload){
  return {code,error:'['+code+' · HTTP '+status+'] '+explanation}
 }
 
+export async function modelDiagnostic(key,configured,fetcher=fetch){
+ const safeConfigured=/^gemini-[a-z0-9.-]{1,80}$/.test(configured)?configured:'format tidak dikenali'
+ const prefix='[SAKU_AI_DIAG_V2] Model yang dipakai deployment ini: '+safeConfigured+'. '
+ try{
+  let models=[],pageToken=''
+  for(let page=0;page<3;page++){
+   const url=new URL('https://generativelanguage.googleapis.com/v1beta/models')
+   url.searchParams.set('pageSize','1000')
+   if(pageToken)url.searchParams.set('pageToken',pageToken)
+   const r=await fetcher(url,{headers:{'x-goog-api-key':key},signal:AbortSignal.timeout(8000)})
+   if(!r.ok)return prefix+'Daftar model juga gagal diambil (HTTP '+r.status+'). '+geminiFailure(r.status,await r.json().catch(()=>null)).error
+   const out=await r.json()
+   models.push(...(Array.isArray(out.models)?out.models:[]))
+   pageToken=out.nextPageToken
+   if(!pageToken)break
+  }
+  const ids=[...new Set(models.filter(m=>m.supportedGenerationMethods?.includes('generateContent')).map(m=>String(m.name||'').replace(/^models\//,'')).filter(n=>/^gemini-[a-z0-9.-]{1,80}$/.test(n)&&!/(image|audio|tts|robotics|computer-use)/.test(n)))].sort((a,b)=>Number(!a.includes('flash'))-Number(!b.includes('flash'))||a.localeCompare(b))
+  if(!ids.length)return prefix+'API ini tidak mengembalikan model teks generateContent yang dikenali untuk key tersebut.'
+  if(ids.includes(configured))return prefix+'Model tercantum di ListModels tetapi generateContent mengembalikan 404. Periksa dukungan dan akses model di project Google. Model lain yang tercantum: '+ids.filter(n=>n!==configured).slice(0,12).join(', ')+'.'
+  return prefix+'Model ini tidak ditemukan dalam hasil ListModels. Pilihan generateContent yang dikembalikan Google untuk key server: '+ids.slice(0,12).join(', ')+'. Gunakan salah satu ID yang sesuai kebutuhan pada GEMINI_MODEL, lalu deploy ulang. Dukungan JSON dan kuota perlu diuji pada model yang dipilih.'
+ }catch{return prefix+'Pengecekan daftar model belum berhasil. Coba lagi sebentar.'}
+}
+
 export default async function handler(req,res){
  if(req.method!=='POST')return reply(res,405,{error:'Gunakan POST.'})
  const url=process.env.SUPABASE_URL||process.env.VITE_SUPABASE_URL,key=process.env.SUPABASE_PUBLISHABLE_KEY||process.env.VITE_SUPABASE_PUBLISHABLE_KEY
@@ -78,6 +101,7 @@ export default async function handler(req,res){
   const r=await fetch('https://generativelanguage.googleapis.com/v1beta/models/'+model+':generateContent',{method:'POST',headers:{'Content-Type':'application/json','x-goog-api-key':geminiKey},body:JSON.stringify({systemInstruction:{parts:[{text:system}]},contents:[{role:'user',parts:[{text:JSON.stringify({context,message:text})}]}],generationConfig:{temperature:0.2,responseMimeType:'application/json',maxOutputTokens:4096}}),signal:AbortSignal.timeout(40000)})
   if(!r.ok){
    const failure=geminiFailure(r.status,await r.json().catch(()=>null))
+   if(r.status===404)failure.error=await modelDiagnostic(geminiKey,model)
    console.error('saku_ai_error',JSON.stringify({code:failure.code,upstreamStatus:r.status}))
    return reply(res,r.status===429?429:502,failure)
   }
