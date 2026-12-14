@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {balance,summary,forecast,monthEnd} from '../src/core.js'
-import {validateDrafts} from '../api/assistant.js'
+import {geminiFailure,validateDrafts} from '../api/assistant.js'
 test('transfer only charges fee, expense month differs from lifetime balance',()=>{
  const w=[{id:'a',opening_balance:1000},{id:'b',opening_balance:0}]
  const tx=[{wallet_id:'a',destination_id:'b',kind:'transfer',amount:200,fee:10,occurred_on:'2026-12-31'},{wallet_id:'b',kind:'expense',amount:50,fee:0,occurred_on:'2027-01-01'}]
@@ -23,4 +23,17 @@ test('AI refuses invalid or transfer drafts and unknown wallets need selection',
  const d={kind:'expense',amount:20000,wallet_id:'foreign',category:'Makan & minum',occurred_on:'2026-12-13',note:'Makan'}
  assert.equal(validateDrafts([d],[],'2026-12-13')[0].wallet_id,null)
  for(const changes of [{kind:'transfer'},{amount:-5},{amount:0.5},{occurred_on:'2026-12-14'},{occurred_on:'2026-02-30'}])assert.throws(()=>validateDrafts([{...d,...changes}],[],'2026-12-13'))
+})
+test('Gemini failures identify common key, model, quota, access, and service errors',()=>{
+ assert.equal(geminiFailure(400,{error:{message:'API key not valid'}}).code,'GEMINI_KEY_INVALID')
+ assert.equal(geminiFailure(404,{error:{message:'not found'}}).code,'GEMINI_MODEL_NOT_FOUND')
+ assert.equal(geminiFailure(429,null).code,'GEMINI_QUOTA')
+ assert.equal(geminiFailure(403,null).code,'GEMINI_ACCESS_DENIED')
+ assert.equal(geminiFailure(503,null).code,'GEMINI_UNAVAILABLE')
+})
+test('Gemini failure responses do not expose upstream messages',()=>{
+ const failure=geminiFailure(400,{error:{message:'secret API key leaked: private-detail'}})
+ assert.equal(failure.code,'GEMINI_KEY_BLOCKED')
+ assert.equal(failure.error.includes('private-detail'),false)
+ assert.equal(failure.error.includes('secret API key'),false)
 })
