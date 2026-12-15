@@ -38,7 +38,7 @@ alter table public.saku_transactions
   drop constraint if exists saku_transactions_adjustment_check,
   add constraint saku_transactions_adjustment_check
   check ((kind='adjustment' and adjustment_delta is not null and amount=abs(adjustment_delta))
-      or (kind<>='adjustment' and adjustment_delta is null));
+      or (kind<> 'adjustment' and adjustment_delta is null));
 create unique index if not exists saku_transactions_deduction_key
   on public.saku_transactions (user_id,deduction_key)
   where deduction_key is not null;
