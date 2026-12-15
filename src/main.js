@@ -1,4 +1,6 @@
 import './style.css'
+import './auth.css'
+import {authMarkup} from './auth'
 import {icons} from './icons'
 import {star,waves} from './visuals'
 import {client,load,message} from './db'
@@ -31,8 +33,7 @@ function close(){if(!busy)$('dialog').close()}
 function errorBox(){return '<p class="form-error" role="alert" hidden></p>'}
 function setError(f,s){const e=f.querySelector('.form-error');if(e){e.hidden=false;e.textContent=s}else toast(s)}
 function authView(){
- const reset=authMode==='forgot',signup=authMode==='signup',change=recovery
- $('#app').innerHTML='<main class="auth">'+logo+'<section class="box"><div class="authmark">'+i('wallet')+'</div><h1>'+(change?'Buat password baru':reset?'Lupa password?':signup?'Mulai atur uangmu':'Selamat datang kembali')+'</h1><p class="subtitle">'+(change?'Simpan password baru untuk akun Saku.':reset?'Kami kirim link pemulihan ke emailmu.':signup?'Satu akun untuk catatan di HP dan laptop.':'Masuk untuk melihat dompet dan catatanmu.')+'</p><form class="stack" data-form="auth">'+(!reset&&!change&&signup?field('Nama', '<input name="name" required maxlength="60" autocomplete="name">'):'')+(!change?field('Email','<input type="email" name="email" required autocomplete="email">'):'')+(!reset?field('Password','<input type="password" name="password" minlength="8" maxlength="128" required autocomplete="'+(signup||change?'new-password':'current-password')+'">'):'')+errorBox()+'<button class="btn">'+(change?'Simpan password':reset?'Kirim link pemulihan':signup?'Buat akun':'Masuk')+'</button></form><div class="authlinks">'+(!change?button(reset?'Kembali masuk':signup?'Sudah punya akun? Masuk':'Belum punya akun? Daftar','authmode','link','data-mode="'+(reset||signup?'login':'signup')+'"')+(!signup&&!reset?button('Lupa password?','authmode','link','data-mode="forgot"'):''):button('Kembali ke masuk','logout','link'))+'</div></section><p class="muted">Catatan keuangan pribadi, tersimpan di akunmu.</p></main>'
+ $('#app').innerHTML=authMarkup({mode:authMode,recovery,icon:i})
 }
 function render(){
  if(!user||recovery)return authView()
@@ -115,7 +116,9 @@ async function mutation(form,fn){
  finally{busy=false;buttons.forEach(b=>b.disabled=false)}
 }
 async function authSubmit(f){
- const submit=f.querySelector('button');submit.disabled=true
+ const submit=f.querySelector('button[type="submit"]');if(submit.disabled)return
+ const controls=[...document.querySelectorAll('.auth [data-action="authmode"]')]
+ submit.disabled=true;f.setAttribute('aria-busy','true');controls.forEach(b=>b.disabled=true)
  try{
   const email=f.elements.email?.value.trim(),password=f.elements.password?.value
   let r
@@ -127,7 +130,7 @@ async function authSubmit(f){
   if(authMode==='forgot'){setError(f,'Kalau email terdaftar, link pemulihan akan dikirim. Periksa inbox dan spam.');return}
   if(authMode==='signup'&&!r.data.session){authMode='login';authView();toast('Cek email untuk konfirmasi akun sebelum masuk.');return}
   user=r.data.user;render();await sync()
- }catch(e){setError(f,message(e))}finally{submit.disabled=false}
+ }catch(e){setError(f,message(e))}finally{submit.disabled=false;f.removeAttribute('aria-busy');controls.forEach(b=>b.disabled=false)}
 }
 document.addEventListener('submit',async ev=>{
  const f=ev.target;if(!f.dataset.form)return;ev.preventDefault()
@@ -164,6 +167,7 @@ document.addEventListener('click',async ev=>{
  switch(a){
  case 'close':close();break
  case 'authmode':authMode=b.dataset.mode;authView();break
+ case 'toggle-password':{const input=document.getElementById(b.getAttribute('aria-controls')),visible=input.type==='password';input.type=visible?'text':'password';b.setAttribute('aria-label',visible?'Sembunyikan password':'Tampilkan password');b.setAttribute('aria-pressed',String(visible));b.innerHTML=i(visible?'eye-off':'eye');break}
  case 'nav':if(!user)return;page=b.dataset.page;render();scrollTo(0,0);break
  case 'refresh':await sync().catch(()=>{});break
  case 'hide':hidden=!hidden;render();break
