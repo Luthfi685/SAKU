@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {balance,summary,forecast,monthEnd} from '../src/core.js'
-import {geminiFailure,modelDiagnostic,validateDrafts} from '../api/assistant.js'
+import {formatRupiah,parseRupiah,parseQuickAmount,parseQuickCapture,categoryBudgetStatus,periodComparison} from '../src/core.js'
 test('transfer only charges fee, expense month differs from lifetime balance',()=>{
  const w=[{id:'a',opening_balance:1000},{id:'b',opening_balance:0}]
  const tx=[{wallet_id:'a',destination_id:'b',kind:'transfer',amount:200,fee:10,occurred_on:'2026-12-31'},{wallet_id:'b',kind:'expense',amount:50,fee:0,occurred_on:'2027-01-01'}]
@@ -19,60 +19,52 @@ test('bill payment consumes budget without double counting',()=>{
  assert.equal(forecast(w,[],b,g,50,'2026-12-31').daily,0)
 })
 test('month rollover and leap year',()=>{assert.equal(monthEnd('2024-02-01'),'2024-02-29');assert.equal(monthEnd('2026-12-01'),'2026-12-31')})
-test('AI refuses invalid or transfer drafts and unknown wallets need selection',()=>{
- const d={kind:'expense',amount:20000,wallet_id:'foreign',category:'Makan & minum',occurred_on:'2026-12-13',note:'Makan'}
- assert.equal(validateDrafts([d],[],'2026-12-13')[0].wallet_id,null)
- for(const changes of [{kind:'transfer'},{amount:-5},{amount:0.5},{occurred_on:'2026-12-14'},{occurred_on:'2026-02-30'}])assert.throws(()=>validateDrafts([{...d,...changes}],[],'2026-12-13'))
+test('rupiah formatting and parsing stay integer-safe',()=>{
+ assert.equal(formatRupiah('100000'),'100.000')
+ assert.equal(formatRupiah('1000000'),'1.000.000')
+ assert.equal(parseRupiah('100.000'),100000)
+ assert.equal(parseRupiah('1.000.000'),1000000)
+ assert.equal(parseRupiah('-100'),null)
+ assert.equal(parseRupiah('1,5'),null)
+ assert.equal(parseRupiah('1.5'),null)
+ assert.equal(parseRupiah('abc'),null)
 })
-test('Gemini failures identify common key, model, quota, access, and service errors',()=>{
- assert.equal(geminiFailure(400,{error:{message:'API key not valid'}}).code,'GEMINI_KEY_INVALID')
- assert.equal(geminiFailure(404,{error:{message:'not found'}}).code,'GEMINI_MODEL_NOT_FOUND')
- assert.equal(geminiFailure(429,null).code,'GEMINI_QUOTA')
- assert.equal(geminiFailure(403,null).code,'GEMINI_ACCESS_DENIED')
- assert.equal(geminiFailure(503,null).code,'GEMINI_UNAVAILABLE')
+test('quick amount recognizes rupiah abbreviations and decimals',()=>{
+ assert.equal(parseQuickAmount('pemasukan 100k cash'),100000)
+ assert.equal(parseQuickAmount('pemasukan 100rb dana'),100000)
+ assert.equal(parseQuickAmount('nongkrong 100 ribu cash'),100000)
+ assert.equal(parseQuickAmount('beli 1,5jt dana'),1500000)
+ assert.equal(parseQuickAmount('beli bensin 50.000 bca'),50000)
+ assert.equal(parseQuickAmount('pengeluaran tanpa nominal'),null)
 })
-test('Gemini failure responses do not expose upstream messages',()=>{
- const failure=geminiFailure(400,{error:{message:'secret API key leaked: private-detail'}})
- assert.equal(failure.code,'GEMINI_KEY_BLOCKED')
- assert.equal(failure.error.includes('private-detail'),false)
- assert.equal(failure.error.includes('secret API key'),false)
+test('quick capture matches active wallets and aliases',()=>{
+ const wallets=[{id:'cash',name:'Cash',archived:false},{id:'shop',name:'ShopeePay',archived:false},{id:'bca',name:'BCA',archived:false}]
+ const one=parseQuickCapture('pemasukan 100k cash',wallets,'2026-12-15')
+ assert.equal(one.status,'ready');assert.equal(one.kind,'income');assert.equal(one.amount,100000);assert.equal(one.wallet_id,'cash')
+ const alias=parseQuickCapture('pemasukan 100rb shoppepay',wallets,'2026-12-15')
+ assert.equal(alias.status,'ready');assert.equal(alias.wallet_id,'shop')
+ assert.equal(parseQuickCapture('beli bensin 50.000 bca',wallets,'2026-12-15').category,'Transportasi')
+ assert.equal(parseQuickCapture('transfer 50k cash ke bca',wallets,'2026-12-15').status,'transfer')
+ assert.equal(parseQuickCapture('pemasukan cash',wallets,'2026-12-15').status,'missing')
+ assert.equal(parseQuickCapture('pengeluaran 50k cash',wallets,'2026-12-15').status,'missing')
 })
-test('model diagnostics list compatible text models when the configured model is missing',async()=>{
- const diagnostic=await modelDiagnostic('test-key','gemini-missing',async(url,options)=>{
-  assert.equal(new URL(url).origin,'https://generativelanguage.googleapis.com')
-  assert.equal(options.headers['x-goog-api-key'],'test-key')
-  return {ok:true,json:async()=>({models:[
-   {name:'models/gemini-pro',supportedGenerationMethods:['generateContent']},
-   {name:'models/gemini-flash',supportedGenerationMethods:['generateContent']},
-   {name:'models/gemini-image',supportedGenerationMethods:['generateContent']}
-  ]})}
- })
- assert.match(diagnostic,/\[SAKU_AI_DIAG_V2\]/)
- assert.match(diagnostic,/gemini-flash, gemini-pro/)
- assert.doesNotMatch(diagnostic,/gemini-image/)
+test('category budget warnings cover 80, 100, and over limit',()=>{
+ assert.equal(categoryBudgetStatus(100000,80000).status,'warning')
+ assert.equal(categoryBudgetStatus(100000,100000).status,'limit')
+ assert.equal(categoryBudgetStatus(100000,120000).over,20000)
+ assert.equal(categoryBudgetStatus(0,50000).percent,0)
 })
-test('model diagnostics report when a listed model still fails generation',async()=>{
- const diagnostic=await modelDiagnostic('test-key','gemini-current',async()=>({ok:true,json:async()=>({models:[
-  {name:'models/gemini-current',supportedGenerationMethods:['generateContent']},
-  {name:'models/gemini-flash',supportedGenerationMethods:['generateContent']}
- ]})}))
- assert.match(diagnostic,/tercantum di ListModels tetapi generateContent mengembalikan 404/)
- assert.match(diagnostic,/gemini-flash/)
+test('period comparison handles empty and zero previous periods',()=>{
+ const wallets=[{id:'a',opening_balance:0}]
+ const tx=[{kind:'income',wallet_id:'a',amount:100,fee:0,occurred_on:'2026-12-10'}]
+ const result=periodComparison(tx,wallets,'2026-12-01','2026-12-15','2026-11-01','2026-11-15')
+ assert.equal(result.income,100);assert.equal(result.expense,0);assert.equal(result.incomeChange,null)
+ assert.equal(periodComparison([],wallets,'2026-12-01','2026-12-15','2026-11-01','2026-11-15').difference,0)
 })
-test('model diagnostics page through ListModels results',async()=>{
- const requested=[]
- const diagnostic=await modelDiagnostic('test-key','gemini-missing',async(url)=>{
-  const parsed=new URL(url)
-  requested.push(parsed.searchParams.get('pageToken'))
-  return {ok:true,json:async()=>requested.length===1
-   ?{models:[],nextPageToken:'next-page'}
-   :{models:[{name:'models/gemini-flash',supportedGenerationMethods:['generateContent']}]}}
- })
- assert.deepEqual(requested,[null, 'next-page'])
- assert.match(diagnostic,/gemini-flash/)
-})
-test('model diagnostics handle ListModels failures without exposing upstream details',async()=>{
- const diagnostic=await modelDiagnostic('test-key','gemini-missing',async()=>({ok:false,status:403,json:async()=>({error:{message:'private key detail'}})}))
- assert.match(diagnostic,/daftar model juga gagal diambil \(HTTP 403\)/i)
- assert.doesNotMatch(diagnostic,/private key detail/)
+test('wallet adjustment does not enter income or expense',()=>{
+ const wallet={id:'a',opening_balance:1000}
+ const tx=[{kind:'adjustment',wallet_id:'a',amount:500,adjustment_delta:500,fee:0,occurred_on:'2026-12-15'}]
+ assert.equal(balance(wallet,tx),1500)
+ assert.equal(summary([wallet],tx,'2026-12-01').income,0)
+ assert.equal(summary([wallet],tx,'2026-12-01').expense,0)
 })

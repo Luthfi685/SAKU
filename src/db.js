@@ -11,8 +11,14 @@ export async function all(table,userId){
  }
 }
 export async function load(userId){
- const results=await Promise.all(['wallets','transactions','budgets','goals','bills'].map(t=>all(t,userId)))
- return Object.fromEntries(['wallets','transactions','budgets','goals','bills'].map((t,i)=>[t,results[i]]))
+ const tables=['wallets','transactions','budgets','goals','bills','category_budgets']
+ const results=await Promise.all(tables.map(async t=>{
+  try{return await all(t,userId)}catch(e){
+   if(t==='category_budgets'&&(e?.code==='PGRST205'||e?.code==='42P01'))return []
+   throw e
+  }
+ }))
+ return Object.fromEntries(tables.map((t,i)=>[t,results[i]]))
 }
 export function message(e){
  const code=e?.code
